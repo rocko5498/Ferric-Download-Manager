@@ -114,6 +114,38 @@ chrome.runtime.onStartup.addListener(createContextMenu)
 
 // IDM's takeover: freeze the browser download as soon as it exists, then decide once the
 // browser knows the real file name/type, keeping Chrome's filename step open until we answer.
+// A download the page started with a form POST (OneDrive "download as zip") cannot be fetched with GET.
+// Remember each POST body for a moment so the download that follows can be replayed as a POST.
+const recentPosts = new Map<string, { body: string; at: number }>()
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    if (d.method !== "POST" || !d.requestBody) return undefined
+    let bytes: Uint8Array
+    if (d.requestBody.raw?.length) {
+      const parts = d.requestBody.raw.map((r) => (r.bytes ? new Uint8Array(r.bytes) : new Uint8Array()))
+      bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+      let off = 0
+      for (const p of parts) { bytes.set(p, off); off += p.length }
+    } else if (d.requestBody.formData) {
+      const form = new URLSearchParams()
+      for (const [k, vs] of Object.entries(d.requestBody.formData)) for (const v of vs) if (typeof v === "string") form.append(k, v)
+      bytes = new TextEncoder().encode(form.toString())
+    } else return undefined
+    recentPosts.set(d.url, { body: btoa(String.fromCharCode(...bytes)), at: Date.now() })
+    for (const [u, p] of recentPosts) if (Date.now() - p.at > 60_000) recentPosts.delete(u)
+    return undefined
+  },
+  { urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "xmlhttprequest", "other"] },
+  ["requestBody"]
+)
+
+function recentPost(...urls: string[]): string | undefined {
+  for (const u of urls) {
+    const p = recentPosts.get(u)
+    if (p && Date.now() - p.at < 60_000) return p.body
+  }
+}
+
 const HOLD_TIMEOUT_MS = 12_000
 // How long Ferric has to answer a capture before the browser keeps its own download.
 const ACK_TIMEOUT_MS = 8_000
@@ -419,6 +451,7 @@ async function decideDownload(
     answered = true
     heldDownloads.delete(item.id)
     const requestId = crypto.randomUUID()
+    const postBody = recentPost(item.url, url)
     const acked = waitForAck(requestId, ACK_TIMEOUT_MS)
     postDownloadRequest({
       id: requestId,
@@ -430,7 +463,8 @@ async function decideDownload(
       headers: { "user-agent": navigator.userAgent },
       size_hint: item.fileSize > 0 ? item.fileSize : undefined,
       mime_type: item.mime,
-      method: "GET",
+      method: postBody ? "POST" : "GET",
+      post_body_b64: postBody,
       timestamp: Date.now()
     })
     // Cancel the browser's copy only once Ferric has it; otherwise the browser carries on with it.

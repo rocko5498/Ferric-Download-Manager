@@ -31,7 +31,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET(head=True)
 
-    def do_GET(self, head=False):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n)
+        if self.path.split("?")[0] != "/post.bin" or body != b"token=abc": # OneDrive-style: only a form POST gets the file
+            self.send_response(400); self.send_header("Content-Length", "0"); self.end_headers(); return
+        self.do_GET(post=True)
+
+    def do_GET(self, head=False, post=False):
         srv = self.server
         srv.hits += 1
         path = self.path.split("?")[0]
@@ -51,11 +58,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = (b"<!doctype html><html><body><h1>Downloads</h1>"
                     b"<a id=attach href=/attach.bin>attachment</a> "
                     b"<a id=redirect href=/redirect>redirect</a> "
-                    b"<a id=plain href=/file.bin>plain</a></body></html>")
+                    b"<a id=plain href=/file.bin>plain</a> "
+                    b"<form method=post action=/post.bin><input type=hidden name=token value=abc><button id=post type=submit>post</button></form></body></html>")
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             if not head: self.wfile.write(body)
             return
-        if path not in ("/file.bin", "/attach.bin"):
+        if path == "/post.bin" and not post:
+            self.send_response(405); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if path not in ("/file.bin", "/attach.bin", "/post.bin"):
             self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
         start, end = 0, FILE_SIZE - 1
         rng = self.headers.get("Range")
@@ -72,6 +82,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("ETag", '"ferric-test"')
+        if path == "/post.bin":
+            self.send_header("Content-Disposition", 'attachment; filename="posted.bin"')
         if path == "/attach.bin":
             self.send_header("Content-Disposition", 'attachment; filename="attached.bin"')
         self.end_headers()

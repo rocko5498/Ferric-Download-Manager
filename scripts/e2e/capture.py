@@ -88,6 +88,7 @@ def main():
     run("capture_attachment", lambda: captured("attach", "attached.bin"))
     run("capture_redirect_link", lambda: captured("redirect"))
     run("capture_plain_link", lambda: captured("plain"))
+    run("capture_form_post", lambda: captured("post", "posted.bin"))
 
     def daemon_down_falls_back():
         dm.kill(); time.sleep(1)
