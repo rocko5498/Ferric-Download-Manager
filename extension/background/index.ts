@@ -139,13 +139,14 @@ chrome.webRequest.onBeforeRequest.addListener(
   ["requestBody"]
 )
 
-// The POST's Content-Type and Origin: the server rejects a replay without them (OneDrive answers 400).
+// Everything the browser sent with the POST (Cookie, Referer, Origin, Content-Type...): a replay with fewer headers
+// gets an empty or error result from OneDrive. These are set by the network stack, so only a Host/length/encoding few are left out.
 chrome.webRequest.onBeforeSendHeaders.addListener(
   (d) => {
     const entry = d.method === "POST" ? recentPosts.get(d.url) : undefined
     for (const h of d.requestHeaders ?? []) {
       const n = h.name.toLowerCase()
-      if (entry && h.value && (n === "content-type" || n === "origin")) entry.headers[n] = h.value
+      if (entry && h.value && !["host", "content-length", "accept-encoding", "connection"].includes(n)) entry.headers[n] = h.value
     }
     return undefined
   },
@@ -473,7 +474,7 @@ async function decideDownload(
       final_url: item.finalUrl,
       filename: basename(item.filename),
       referrer: item.referrer,
-      cookies: await cookieString(url),
+      cookies: post?.headers.cookie ? undefined : await cookieString(url),
       headers: { "user-agent": navigator.userAgent, ...post?.headers },
       size_hint: item.fileSize > 0 ? item.fileSize : undefined,
       mime_type: item.mime,
