@@ -116,7 +116,7 @@ chrome.runtime.onStartup.addListener(createContextMenu)
 // browser knows the real file name/type, keeping Chrome's filename step open until we answer.
 // A download the page started with a form POST (OneDrive "download as zip") cannot be fetched with GET.
 // Remember each POST body for a moment so the download that follows can be replayed as a POST.
-const recentPosts = new Map<string, { body: string; at: number }>()
+const recentPosts = new Map<string, { body: string; at: number; headers: Record<string, string> }>()
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.method !== "POST" || !d.requestBody) return undefined
@@ -131,7 +131,7 @@ chrome.webRequest.onBeforeRequest.addListener(
       for (const [k, vs] of Object.entries(d.requestBody.formData)) for (const v of vs) if (typeof v === "string") form.append(k, v)
       bytes = new TextEncoder().encode(form.toString())
     } else return undefined
-    recentPosts.set(d.url, { body: btoa(String.fromCharCode(...bytes)), at: Date.now() })
+    recentPosts.set(d.url, { body: btoa(String.fromCharCode(...bytes)), at: Date.now(), headers: {} })
     for (const [u, p] of recentPosts) if (Date.now() - p.at > 60_000) recentPosts.delete(u)
     return undefined
   },
@@ -139,10 +139,24 @@ chrome.webRequest.onBeforeRequest.addListener(
   ["requestBody"]
 )
 
-function recentPost(...urls: string[]): string | undefined {
+// The POST's Content-Type and Origin: the server rejects a replay without them (OneDrive answers 400).
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (d) => {
+    const entry = d.method === "POST" ? recentPosts.get(d.url) : undefined
+    for (const h of d.requestHeaders ?? []) {
+      const n = h.name.toLowerCase()
+      if (entry && h.value && (n === "content-type" || n === "origin")) entry.headers[n] = h.value
+    }
+    return undefined
+  },
+  { urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "xmlhttprequest", "other"] },
+  ["requestHeaders", "extraHeaders"]
+)
+
+function recentPost(...urls: string[]): { body: string; headers: Record<string, string> } | undefined {
   for (const u of urls) {
     const p = recentPosts.get(u)
-    if (p && Date.now() - p.at < 60_000) return p.body
+    if (p && Date.now() - p.at < 60_000) return p
   }
 }
 
@@ -451,7 +465,7 @@ async function decideDownload(
     answered = true
     heldDownloads.delete(item.id)
     const requestId = crypto.randomUUID()
-    const postBody = recentPost(item.url, url)
+    const post = recentPost(item.url, url)
     const acked = waitForAck(requestId, ACK_TIMEOUT_MS)
     postDownloadRequest({
       id: requestId,
@@ -460,11 +474,11 @@ async function decideDownload(
       filename: basename(item.filename),
       referrer: item.referrer,
       cookies: await cookieString(url),
-      headers: { "user-agent": navigator.userAgent },
+      headers: { "user-agent": navigator.userAgent, ...post?.headers },
       size_hint: item.fileSize > 0 ? item.fileSize : undefined,
       mime_type: item.mime,
-      method: postBody ? "POST" : "GET",
-      post_body_b64: postBody,
+      method: post ? "POST" : "GET",
+      post_body_b64: post?.body,
       timestamp: Date.now()
     })
     // Cancel the browser's copy only once Ferric has it; otherwise the browser carries on with it.

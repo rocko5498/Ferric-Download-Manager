@@ -2543,9 +2543,16 @@ fn apply_request_headers(
 
 fn replay_request_builder(ctx: &JobContext, url: &str) -> reqwest::RequestBuilder {
     if ctx.method.eq_ignore_ascii_case("POST") {
-        ctx.client
-            .post(url)
-            .body(ctx.post_body.clone().unwrap_or_default())
+        let mut post = ctx.client.post(url);
+        // A form POST without a Content-Type is rejected (OneDrive answers 400); the browser's own value, when sent, wins.
+        let has_type = ctx
+            .extra_headers
+            .as_ref()
+            .is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("content-type")));
+        if !has_type {
+            post = post.header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        }
+        post.body(ctx.post_body.clone().unwrap_or_default())
     } else {
         ctx.client.get(url)
     }
